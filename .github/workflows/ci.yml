@@ -2,21 +2,26 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main]
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: DeterminateSystems/nix-installer-action@main
       - uses: DeterminateSystems/magic-nix-cache-action@main
+
+      - name: Check flake outputs
+        run: nix flake check --no-build
+
+      - name: Build default package (C shims, fonts, and script shellcheck)
+        run: nix build .#default
+
       - name: Lint install.sh
-        run: |
-          bash -n install.sh
-          shellcheck install.sh
-      - name: Check flake & build line-desktop (includes shellcheck + MinGW dwrite.dll shim)
-        run: |
-          nix flake check --no-build
-          nix build --no-link .#default
+        run: nix run --inputs-from . nixpkgs#shellcheck -- install.sh
