@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=LINE
+GenericName=LINE Desktop Messaging
+Comment=LINE PC Messenger for Linux (Thai fonts, fcitx5 IME & isolated Wine prefix)
+Exec=line-desktop
+Icon=line-desktop
+Terminal=false
+Type=Application
+Categories=Network;InstantMessaging;Chat;
+Keywords=line;chat;messenger;thai;
+StartupNotify=true
+StartupWMClass=line.exe
