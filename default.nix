@@ -652,38 +652,52 @@ let
         exit 1
       fi
 
-      # UI notification helpers (prefer kdialog on KDE, zenity on GNOME, fallback to stdout)
+      # UI notification helpers (prefer kdialog on KDE, zenity on GNOME/others, fallback to stdout)
       has_gui() {
         [ -n "''${DISPLAY:-}" ] || [ -n "''${WAYLAND_DISPLAY:-}" ]
+      }
+
+      is_kde() {
+        case "''${XDG_CURRENT_DESKTOP:-}" in
+          *KDE*|*kde*|*Plasma*|*plasma*) return 0 ;;
+          *) return 1 ;;
+        esac
       }
 
       ui_info() {
         local msg="$1"
         echo "[line-desktop] $msg"
-        if has_gui && command -v kdialog >/dev/null 2>&1; then
+        if has_gui && is_kde && command -v kdialog >/dev/null 2>&1; then
           kdialog --title "LINE Desktop" --msgbox "$msg" || true
         elif has_gui && command -v zenity >/dev/null 2>&1; then
           zenity --info --title="LINE Desktop" --text="$msg" || true
+        elif has_gui && command -v kdialog >/dev/null 2>&1; then
+          kdialog --title "LINE Desktop" --msgbox "$msg" || true
         fi
       }
 
       ui_error() {
         local msg="$1"
         echo "[line-desktop] ERROR: $msg" >&2
-        if has_gui && command -v kdialog >/dev/null 2>&1; then
+        if has_gui && is_kde && command -v kdialog >/dev/null 2>&1; then
           kdialog --title "LINE Desktop" --error "$msg" || true
         elif has_gui && command -v zenity >/dev/null 2>&1; then
           zenity --error --title="LINE Desktop" --text="$msg" || true
+        elif has_gui && command -v kdialog >/dev/null 2>&1; then
+          kdialog --title "LINE Desktop" --error "$msg" || true
         fi
       }
 
       ui_confirm() {
         local msg="$1"
-        if has_gui && command -v kdialog >/dev/null 2>&1; then
+        if has_gui && is_kde && command -v kdialog >/dev/null 2>&1; then
           kdialog --title "LINE Desktop" --yesno "$msg"
           return $?
         elif has_gui && command -v zenity >/dev/null 2>&1; then
           zenity --question --title="LINE Desktop" --text="$msg"
+          return $?
+        elif has_gui && command -v kdialog >/dev/null 2>&1; then
+          kdialog --title "LINE Desktop" --yesno "$msg"
           return $?
         else
           read -r -p "$msg [y/N]: " ans
@@ -691,7 +705,7 @@ let
         fi
       }
 
-      # Preserve host desktop environment so line-xdg-open can launch native Linux apps cleanly
+      # Preserve host desktop environment so line-xdg-open / line-file-dialog can launch native Linux apps cleanly
       export LINE_HOST_WAYLAND_DISPLAY="''${WAYLAND_DISPLAY:-}"
       export LINE_HOST_XDG_SESSION_TYPE="''${XDG_SESSION_TYPE:-}"
       export LINE_HOST_LD_LIBRARY_PATH="''${LD_LIBRARY_PATH:-}"
@@ -702,10 +716,30 @@ let
       export WINEDEBUG="''${WINEDEBUG:--all}"
       export FONTCONFIG_FILE="${lineFontConfig}"
       export WINE_D3D_CONFIG="renderer=gl"
-      export GTK_IM_MODULE="fcitx"
-      export QT_IM_MODULE="fcitx"
-      export XMODIFIERS="@im=fcitx"
-      export SDL_IM_MODULE="fcitx"
+
+      # Detect running IME daemon (fcitx5 / IBus) if XMODIFIERS is unset
+      if [ -z "''${XMODIFIERS:-}" ]; then
+        detected_ime=""
+        for proc_comm in /proc/[0-9]*/comm; do
+          [ -r "$proc_comm" ] || continue
+          read -r comm_name < "$proc_comm" 2>/dev/null || continue
+          case "$comm_name" in
+            fcitx5|.fcitx5-wrapped|fcitx|.fcitx-wrapped)
+              detected_ime="fcitx"
+              break
+              ;;
+            ibus-daemon|.ibus-daemon-wr*)
+              detected_ime="ibus"
+              ;;
+          esac
+        done
+        if [ -n "$detected_ime" ]; then
+          export XMODIFIERS="@im=$detected_ime"
+          export GTK_IM_MODULE="''${GTK_IM_MODULE:-$detected_ime}"
+          export QT_IM_MODULE="''${QT_IM_MODULE:-$detected_ime}"
+          export SDL_IM_MODULE="''${SDL_IM_MODULE:-$detected_ime}"
+        fi
+      fi
 
       # Ensure user's Nix profile bin is searchable when launched from a Start Menu .desktop entry
       if [ -d "$HOME/.nix-profile/bin" ] && [[ ":$PATH:" != *":$HOME/.nix-profile/bin:"* ]]; then
