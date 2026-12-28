@@ -89,6 +89,23 @@ let
           -o "$out/bin/line-shadow-fix"
       '';
 
+  # XDG Desktop Portal FileChooser helper (org.freedesktop.portal.FileChooser via libdbus-1)
+  portalFileDialog =
+    runCommand "line-desktop-portal-file-dialog"
+      {
+        nativeBuildInputs = [
+          stdenv.cc
+          pkg-config
+        ];
+        buildInputs = [ dbus ];
+      }
+      ''
+        mkdir -p "$out/bin"
+        $CC -O2 -Wall -Wextra ${./shim/portal-file-dialog.c} \
+          $(pkg-config --cflags --libs dbus-1) \
+          -o "$out/bin/line-portal-file-dialog"
+      '';
+
   # Host Linux default-application opener invoked by Wine ShellExecute / explorer.exe shim.
   # Converts Windows paths via winepath, strips Wine/Nix GL env overrides so host KDE/GNOME
   # apps (Dolphin, Nautilus, Okular, LibreOffice, etc.) launch cleanly on the native session.
@@ -211,9 +228,7 @@ let
     '';
   };
 
-  # Host Linux native file picker invoked by line_filedlg.dll (IFileOpenDialog / IFileSaveDialog).
-  # Uses host kdialog on KDE Plasma (real Dolphin file dialog) and host zenity on GNOME/others,
-  # converting chosen Linux path(s) back to Windows Z:\... paths via winepath -w.
+  # File dialog bridge invoked by line_filedlg.dll (XDG Desktop Portal primary, kdialog/zenity fallback)
   lineFileDialog = writeShellApplication {
     name = "line-file-dialog";
     runtimeInputs = [
@@ -325,54 +340,61 @@ let
         SAVE_TARGET="''${START_DIR%/}/''${DEFAULT_NAME}"
       fi
 
-      USE_KDIALOG=0
-      case "''${XDG_CURRENT_DESKTOP:-}" in
-        *KDE*|*kde*|*Plasma*|*plasma*) USE_KDIALOG=1 ;;
-      esac
-
       SELECTED=""
-      if [ "$USE_KDIALOG" -eq 1 ] && KDIALOG_BIN="$(find_host_bin kdialog "${kdePackages.kdialog}/bin/kdialog")"; then
-        case "$MODE" in
-          open)
-            if [ -n "$KDIALOG_FILTER" ]; then
-              SELECTED="$(env "''${CLEAN_ENV[@]}" "$KDIALOG_BIN" --title "$TITLE" --getopenfilename "$START_DIR" "$KDIALOG_FILTER" 2>/dev/null || true)"
-            else
-              SELECTED="$(env "''${CLEAN_ENV[@]}" "$KDIALOG_BIN" --title "$TITLE" --getopenfilename "$START_DIR" 2>/dev/null || true)"
-            fi
-            ;;
-          open-multi)
-            if [ -n "$KDIALOG_FILTER" ]; then
-              SELECTED="$(env "''${CLEAN_ENV[@]}" "$KDIALOG_BIN" --title "$TITLE" --multiple --separate-output --getopenfilename "$START_DIR" "$KDIALOG_FILTER" 2>/dev/null || true)"
-            else
-              SELECTED="$(env "''${CLEAN_ENV[@]}" "$KDIALOG_BIN" --title "$TITLE" --multiple --separate-output --getopenfilename "$START_DIR" 2>/dev/null || true)"
-            fi
-            ;;
-          folder)
-            SELECTED="$(env "''${CLEAN_ENV[@]}" "$KDIALOG_BIN" --title "$TITLE" --getexistingdirectory "$START_DIR" 2>/dev/null || true)"
-            ;;
-          save)
-            if [ -n "$KDIALOG_FILTER" ]; then
-              SELECTED="$(env "''${CLEAN_ENV[@]}" "$KDIALOG_BIN" --title "$TITLE" --getsavefilename "$SAVE_TARGET" "$KDIALOG_FILTER" 2>/dev/null || true)"
-            else
-              SELECTED="$(env "''${CLEAN_ENV[@]}" "$KDIALOG_BIN" --title "$TITLE" --getsavefilename "$SAVE_TARGET" 2>/dev/null || true)"
-            fi
-            ;;
+      PORTAL_OK=0
+      if SELECTED="$(env "''${CLEAN_ENV[@]}" "${portalFileDialog}/bin/line-portal-file-dialog" "$MODE" "$TITLE" "$START_DIR" "$DEFAULT_NAME" "$RAW_FILTERS" 2>/dev/null)"; then
+        PORTAL_OK=1
+      fi
+
+      if [ "$PORTAL_OK" -eq 0 ]; then
+        USE_KDIALOG=0
+        case "''${XDG_CURRENT_DESKTOP:-}" in
+          *KDE*|*kde*|*Plasma*|*plasma*) USE_KDIALOG=1 ;;
         esac
-      elif ZENITY_BIN="$(find_host_bin zenity "${zenity}/bin/zenity")"; then
-        case "$MODE" in
-          open)
-            SELECTED="$(env "''${CLEAN_ENV[@]}" "$ZENITY_BIN" --file-selection --title="$TITLE" --filename="''${START_DIR%/}/" "''${ZENITY_FILTERS[@]}" 2>/dev/null || true)"
-            ;;
-          open-multi)
-            SELECTED="$(env "''${CLEAN_ENV[@]}" "$ZENITY_BIN" --file-selection --multiple --separator=$'\n' --title="$TITLE" --filename="''${START_DIR%/}/" "''${ZENITY_FILTERS[@]}" 2>/dev/null || true)"
-            ;;
-          folder)
-            SELECTED="$(env "''${CLEAN_ENV[@]}" "$ZENITY_BIN" --file-selection --directory --title="$TITLE" --filename="''${START_DIR%/}/" 2>/dev/null || true)"
-            ;;
-          save)
-            SELECTED="$(env "''${CLEAN_ENV[@]}" "$ZENITY_BIN" --file-selection --save --confirm-overwrite --title="$TITLE" --filename="$SAVE_TARGET" "''${ZENITY_FILTERS[@]}" 2>/dev/null || true)"
-            ;;
-        esac
+
+        if [ "$USE_KDIALOG" -eq 1 ] && KDIALOG_BIN="$(find_host_bin kdialog "${kdePackages.kdialog}/bin/kdialog")"; then
+          case "$MODE" in
+            open)
+              if [ -n "$KDIALOG_FILTER" ]; then
+                SELECTED="$(env "''${CLEAN_ENV[@]}" "$KDIALOG_BIN" --title "$TITLE" --getopenfilename "$START_DIR" "$KDIALOG_FILTER" 2>/dev/null || true)"
+              else
+                SELECTED="$(env "''${CLEAN_ENV[@]}" "$KDIALOG_BIN" --title "$TITLE" --getopenfilename "$START_DIR" 2>/dev/null || true)"
+              fi
+              ;;
+            open-multi)
+              if [ -n "$KDIALOG_FILTER" ]; then
+                SELECTED="$(env "''${CLEAN_ENV[@]}" "$KDIALOG_BIN" --title "$TITLE" --multiple --separate-output --getopenfilename "$START_DIR" "$KDIALOG_FILTER" 2>/dev/null || true)"
+              else
+                SELECTED="$(env "''${CLEAN_ENV[@]}" "$KDIALOG_BIN" --title "$TITLE" --multiple --separate-output --getopenfilename "$START_DIR" 2>/dev/null || true)"
+              fi
+              ;;
+            folder)
+              SELECTED="$(env "''${CLEAN_ENV[@]}" "$KDIALOG_BIN" --title "$TITLE" --getexistingdirectory "$START_DIR" 2>/dev/null || true)"
+              ;;
+            save)
+              if [ -n "$KDIALOG_FILTER" ]; then
+                SELECTED="$(env "''${CLEAN_ENV[@]}" "$KDIALOG_BIN" --title "$TITLE" --getsavefilename "$SAVE_TARGET" "$KDIALOG_FILTER" 2>/dev/null || true)"
+              else
+                SELECTED="$(env "''${CLEAN_ENV[@]}" "$KDIALOG_BIN" --title "$TITLE" --getsavefilename "$SAVE_TARGET" 2>/dev/null || true)"
+              fi
+              ;;
+          esac
+        elif ZENITY_BIN="$(find_host_bin zenity "${zenity}/bin/zenity")"; then
+          case "$MODE" in
+            open)
+              SELECTED="$(env "''${CLEAN_ENV[@]}" "$ZENITY_BIN" --file-selection --title="$TITLE" --filename="''${START_DIR%/}/" "''${ZENITY_FILTERS[@]}" 2>/dev/null || true)"
+              ;;
+            open-multi)
+              SELECTED="$(env "''${CLEAN_ENV[@]}" "$ZENITY_BIN" --file-selection --multiple --separator=$'\n' --title="$TITLE" --filename="''${START_DIR%/}/" "''${ZENITY_FILTERS[@]}" 2>/dev/null || true)"
+              ;;
+            folder)
+              SELECTED="$(env "''${CLEAN_ENV[@]}" "$ZENITY_BIN" --file-selection --directory --title="$TITLE" --filename="''${START_DIR%/}/" 2>/dev/null || true)"
+              ;;
+            save)
+              SELECTED="$(env "''${CLEAN_ENV[@]}" "$ZENITY_BIN" --file-selection --save --confirm-overwrite --title="$TITLE" --filename="$SAVE_TARGET" "''${ZENITY_FILTERS[@]}" 2>/dev/null || true)"
+              ;;
+          esac
+        fi
       fi
 
       [ -n "$SELECTED" ] || exit 0
