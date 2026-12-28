@@ -1,11 +1,9 @@
 /*
- * Native Linux File Dialog COM server (line_filedlg.dll) for LINE on Wine.
+ * COM InprocServer32 File Dialog DLL (line_filedlg.dll).
  *
- * Implements CLSID_FileOpenDialog and CLSID_FileSaveDialog as an InprocServer32 COM DLL.
- * When LINE (Qt6) opens an Attach File, Pick Folder, or Save As dialog, Show() launches
- * the host Linux desktop's native file picker (kdialog on KDE, zenity on GNOME/others)
- * via start.exe /unix "$LINE_FILE_DIALOG_BIN" and returns standard IShellItem /
- * IShellItemArray results back to Qt6.
+ * Implements CLSID_FileOpenDialog and CLSID_FileSaveDialog by invoking the host
+ * helper at $LINE_FILE_DIALOG_BIN via start.exe /unix and returning IShellItem /
+ * IShellItemArray results.
  */
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN

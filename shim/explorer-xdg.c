@@ -1,14 +1,7 @@
 /*
- * explorer.exe shim for LINE on Wine.
- *
- * When LINE clicks "Open folder" on a downloaded photo or file, it launches:
- *   explorer /select, C:\users\...\Downloads\file.jpg
- *
- * This lightweight PE32+ wrapper:
- * - Forwards Wine's internal desktop/tray invocations (/desktop, /factory, or no args)
- *   straight to Wine's real explorer_real.exe so the Wine desktop & system tray work untouched.
- * - Routes folder/file open requests (such as /select, <path>) to the host Linux desktop
- *   environment via start.exe /unix "$LINE_XDG_OPEN_BIN" ... (Dolphin, Nautilus, etc.).
+ * explorer.exe shim:
+ * - Forwards /desktop, /factory, and empty invocations to explorer_real.exe.
+ * - Routes /select and path arguments to $LINE_XDG_OPEN_BIN via start.exe /unix.
  */
 #include <windows.h>
 #include <shellapi.h>

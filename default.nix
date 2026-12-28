@@ -59,9 +59,7 @@ let
       -lshell32
   '';
 
-  # Cross-compiled 64-bit COM InprocServer32 File Dialog DLL (line_filedlg.dll):
-  # Implements CLSID_FileOpenDialog & CLSID_FileSaveDialog so Attach File and Save As
-  # open the host Linux desktop's native file picker (kdialog / zenity).
+  # 64-bit COM InprocServer32 File Dialog DLL (CLSID_FileOpenDialog / CLSID_FileSaveDialog)
   fileDialogShim = runCommand "line-desktop-file-dialog-shim" { nativeBuildInputs = [ mingwCc ]; } ''
     mkdir -p "$out"
     x86_64-w64-mingw32-gcc -shared -s -O2 -Wall -Wextra \
@@ -975,7 +973,7 @@ let
       [HKEY_CLASSES_ROOT\*\shell\open\command]
       @="C:\\\\windows\\\\system32\\\\start.exe /unix ${lineXdgOpen}/bin/line-xdg-open \\"%1\\""
 
-      ; Route File Open / Save As COM dialogs to our native Linux file picker (kdialog / zenity)
+      ; Route CLSID_FileOpenDialog / CLSID_FileSaveDialog to line_filedlg.dll
       [HKEY_LOCAL_MACHINE\Software\Classes\CLSID\{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}\InprocServer32]
       @="C:\\\\windows\\\\system32\\\\line_filedlg.dll"
       "ThreadingModel"="Apartment"
