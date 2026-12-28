@@ -180,6 +180,27 @@ export LINE_HOST_WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}"
 export LINE_HOST_XDG_SESSION_TYPE="${XDG_SESSION_TYPE:-}"
 export LINE_HOST_LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}"
 
+# Recover XWayland's XAUTHORITY when launched from an environment that dropped it
+# (for example a bare systemd unit or a subprocess with a minimal environment).
+# Without it Wine cannot open any X11 window ("Authorization required").
+if [ "$USE_WAYLAND" -eq 0 ] && [ -n "${DISPLAY:-}" ] && { [ -z "${XAUTHORITY:-}" ] || [ ! -r "${XAUTHORITY:-}" ]; }; then
+  xauth_candidate=""
+  if command -v systemctl >/dev/null 2>&1; then
+    xauth_candidate="$(systemctl --user show-environment 2>/dev/null | sed -n 's/^XAUTHORITY=//p' | head -n 1 || true)"
+  fi
+  if [ -z "$xauth_candidate" ] || [ ! -r "$xauth_candidate" ]; then
+    for candidate in /run/user/"$(id -u)"/xauth_* "$HOME/.Xauthority"; do
+      if [ -r "$candidate" ]; then
+        xauth_candidate="$candidate"
+        break
+      fi
+    done
+  fi
+  if [ -n "$xauth_candidate" ] && [ -r "$xauth_candidate" ]; then
+    export XAUTHORITY="$xauth_candidate"
+  fi
+fi
+
 # Configure Wine + Thai IME + isolated Fontconfig (no Noto Color Emoji) + WineD3D/OpenGL
 export WINEPREFIX="$PREFIX"
 export WINEARCH="win64"
