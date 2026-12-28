@@ -12,6 +12,7 @@ FILE_DIALOG_SHIM="@fileDialogShim@/line_filedlg.dll"
 export LINE_XDG_OPEN_BIN="@lineXdgOpen@/bin/line-xdg-open"
 export LINE_FILE_DIALOG_BIN="@lineFileDialog@/bin/line-file-dialog"
 TWEMOJI_FONT="@twemojiOutlined@/Twemoji.Mozilla.ttf"
+FALLBACK_FONT="@fallbackFont@/LineFallback.ttf"
 LINE_SEED_DIR="@lineSeedSansTh@/share/fonts/truetype"
 WINE_VERSION_ID="@wine@:@dwriteShim@:@explorerShim@:@fileDialogShim@"
 LINE_INSTALLER_URL="https://desktop.line-scdn.net/win/new/LineInst.exe"
@@ -348,10 +349,13 @@ apply_thai_fonts_and_registry() {
     fi
   done
 
-  # Install patched Twemoji Mozilla COLRv0 color emoji & LINE Seed Sans TH as regular files
+  # Install patched Twemoji Mozilla, LINE Symbols Fallback, and LINE Seed Sans TH as regular files
   # in windows/Fonts so Wine DirectWrite resolves them reliably without symlink quirks.
   if [ -f "$TWEMOJI_FONT" ]; then
     install -m 0644 "$TWEMOJI_FONT" "$PREFIX/drive_c/windows/Fonts/Twemoji.Mozilla.ttf"
+  fi
+  if [ -f "$FALLBACK_FONT" ]; then
+    install -m 0644 "$FALLBACK_FONT" "$PREFIX/drive_c/windows/Fonts/LineFallback.ttf"
   fi
   if [ -d "$LINE_SEED_DIR" ]; then
     for f in "$LINE_SEED_DIR"/*.ttf; do
@@ -393,6 +397,7 @@ Windows Registry Editor Version 5.00
 
 [HKEY_LOCAL_MACHINE\Software\Microsoft\Windows NT\CurrentVersion\Fonts]
 "Twemoji Mozilla (TrueType)"="Twemoji.Mozilla.ttf"
+"LINE Symbols Fallback (TrueType)"="LineFallback.ttf"
 "LINE Seed Sans TH (TrueType)"="LINESeedSansTH_Rg.ttf"
 "LINE Seed Sans TH Bold (TrueType)"="LINESeedSansTH_Bd.ttf"
 "LINE Seed Sans TH ExtraBold (TrueType)"="LINESeedSansTH_XBd.ttf"
@@ -407,6 +412,10 @@ Windows Registry Editor Version 5.00
 
 [HKEY_CURRENT_USER\Software\Wine\Fonts\Replacements]
 "Segoe UI Emoji"="Twemoji Mozilla"
+"Segoe UI Symbol"="LINE Symbols Fallback"
+"Segoe UI Historic"="LINE Symbols Fallback"
+"Javanese Text"="LINE Symbols Fallback"
+"Microsoft Himalaya"="LINE Symbols Fallback"
 "Segoe UI"="$segoe_ui"
 "Segoe UI Variable"="$segoe_ui"
 "Segoe UI Semibold"="$segoe_ui"

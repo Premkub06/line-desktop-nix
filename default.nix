@@ -30,8 +30,10 @@
   tlwg,
   sarabun-font,
   noto-fonts,
+  noto-fonts-monochrome-emoji,
   ibm-plex,
   liberation_ttf,
+  dejavu_fonts,
 }:
 let
   mingwCc = pkgsCross.mingw-msvcrt-x86_64.buildPackages.gcc;
@@ -125,6 +127,26 @@ let
       ''
         mkdir -p "$out"
         python3 ${./shim/twemoji-outline-patch.py} ${twemojiRaw} "$out/Twemoji.Mozilla.ttf"
+        python3 ${./shim/emoji-merge-patch.py} "$out/Twemoji.Mozilla.ttf" \
+          ${noto-fonts-monochrome-emoji}/share/fonts/noto/NotoEmoji.ttf \
+          "$out/Twemoji.Mozilla.merged.ttf"
+        mv "$out/Twemoji.Mozilla.merged.ttf" "$out/Twemoji.Mozilla.ttf"
+      '';
+
+  # Broad symbol + decorative script fallback font (DejaVu Sans + Noto script fonts)
+  fallbackFont =
+    runCommand "line-desktop-fallback-font"
+      { nativeBuildInputs = [ (python3.withPackages (ps: [ ps.fonttools ])) ]; }
+      ''
+        mkdir -p "$out"
+        python3 ${./shim/font-fallback-patch.py} \
+          ${dejavu_fonts}/share/fonts/truetype/DejaVuSans.ttf \
+          "$out/LineFallback.ttf" \
+          $(find ${noto-fonts}/share/fonts/noto -maxdepth 1 -type f \( \
+            -name 'NotoSansJavanese.ttf' -o -name 'NotoSerifTibetan.ttf' -o -name 'NotoSansMyanmar.ttf' \
+            -o -name 'NotoSansLao.ttf' -o -name 'NotoSansKhmer.ttf' -o -name 'NotoSansBalinese.ttf' \
+            -o -name 'NotoSansTaiTham.ttf' -o -name 'NotoSansCham.ttf' -o -name 'NotoSansKayahLi.ttf' \
+            -o -name 'NotoSansSundanese.ttf' \) | sort)
       '';
 
   # Official LINE Seed Sans TH (SIL OFL 1.1) from seed.line.me for crisp native LINE Thai/Latin UI.
@@ -209,6 +231,7 @@ let
         lineShadowFix
         lineFontConfig
         twemojiOutlined
+        fallbackFont
         lineSeedSansTh
         tlwg
         mesa
