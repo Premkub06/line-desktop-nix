@@ -5,15 +5,21 @@ Standalone Nix Flake for running the official Windows **LINE Desktop** client on
 > [!NOTE]
 > **Unofficial community wrapper.** No LINE binaries are bundled or redistributed in this repository — `LineInst.exe` is downloaded directly from LINE's official CDN (`desktop.line-scdn.net`) on first launch.
 
+## Screenshots
+
+| LINE Desktop (LINE Seed Sans TH) | Native Linux File Picker (XDG Portal) | Voice & Video Call (`LineCall.exe`) |
+| :---: | :---: | :---: |
+| ![LINE Desktop Chat](docs/screenshots/chat.png) | ![Native Linux File Picker](docs/screenshots/file-picker.png) | ![Voice and Video Call](docs/screenshots/call.png) |
+
 ## Features & Fixes Included
 
 - **LINE 26.1+ `NO_SIGNATURE` fix**: Automatically generates a local self-signed certificate and Authenticode-signs Wine's `system32` & `syswow64` DLLs in parallel via `openssl` + `osslsigncode` (~2–3 seconds, re-runs automatically after Wine upgrades).
-- **`Qt6Core.dll` chat-click crash fix + Color Emoji**: Uses an isolated `FONTCONFIG_FILE` so Wine 11.x never scans `NotoColorEmoji.ttf`, and builds a patched **Twemoji Mozilla** (COLRv0) font with valid base-glyph outlines (`shim/twemoji-outline-patch.py`) mapped to `Segoe UI Emoji` so color emoji render crisply in chats.
+- **`Qt6Core.dll` crash fix + Color Emoji & Symbol Fallback**: Uses an isolated `FONTCONFIG_FILE` so Wine 11.x never scans `NotoColorEmoji.ttf`, patches **Twemoji Mozilla** (COLRv0) with valid base-glyph outlines (`shim/twemoji-outline-patch.py`) plus newer Unicode 15+ emoji from Noto Emoji (`shim/emoji-merge-patch.py`), and builds `LineFallback.ttf` (`shim/font-fallback-patch.py`, DejaVu Sans + Noto decorative scripts) so special characters in usernames/chats never render as boxes.
 - **Voice/Video Calls (`LineCall.exe`) & Photo/Video Viewer (`LineMediaPlayer.exe`)**: Cross-compiles a 64-bit `dwrite.dll` shim (`ProcessImageFileMapping` hook for Wine bug #61040 + Qt6 color-glyph fix) and sets per-app DLL overrides (`dcomp=""`, `msvcp140*`, `vcruntime140*`).
 - **LINE Seed Sans TH & Thai IME (`fcitx5` / `IBus`)**: Bundles LINE's official **LINE Seed Sans TH** font (switchable via `--ui-font noto`) with RGB subpixel smoothing (gamma 1400) and automatic host IME detection (`fcitx5`, `IBus`, or XKB) over XWayland (`XDG_SESSION_TYPE=x11`, `WINE_D3D_CONFIG=renderer=gl`).
 - **Native Linux File Picker & Host File Manager**: Replaces Wine's built-in file dialogs and Wine Explorer with your Linux desktop's native tools — **Attach File / Save As** invoke `org.freedesktop.portal.FileChooser` (`shim/portal-file-dialog.c`, falling back to `kdialog`/`zenity`) via a custom COM `IFileOpenDialog`/`IFileSaveDialog` DLL (`shim/file-dialog.c`), and **Open File / Open Folder** launches your host default app / file manager (`Dolphin`, `Nautilus`, `Thunar`, etc. with file highlighting via `org.freedesktop.FileManager1` / `xdg-open` and `shim/explorer-xdg.c`).
 - **XWayland Shadow & KDE Taskbar Icon Fix**: Automatically runs a lightweight XCB helper (`shim/line-shadow-fix.c`) scoped to LINE's lifetime to hide LINE's floating ghost shadow windows when switching apps and bind `_KDE_NET_WM_DESKTOP_FILE` so KDE Plasma Taskbar always displays the LINE icon.
-- **Hardware GPU Ready**: Bundles Mesa + `libglvnd` auto-fallback so **Intel, AMD, Nouveau, and VM GPUs get full hardware OpenGL/D3D11/Vulkan (including Video Calls) out of the box**; also auto-detects `nixglhost` (`github:numtide/nix-gl-host`) for proprietary NVIDIA GPUs.
+- **GPU Ready Out of the Box**: Bundles Mesa + `libglvnd` by default so **Intel, AMD, hybrid NVIDIA laptops, NVIDIA-only desktops (via `llvmpipe`), and VMs all work for Video Calls without extra wrappers**; optional `LINE_DESKTOP_GL_WRAPPER=nixglhost` override is also supported.
 
 ---
 
@@ -33,9 +39,6 @@ What [`install.sh`](./install.sh) does automatically:
 
 Useful installer flags:
 ```bash
-# Proprietary NVIDIA GPU: also install nix-gl-host for host NVIDIA OpenGL
-curl -fsSL https://raw.githubusercontent.com/Premkub06/line-desktop-nix/main/install.sh | bash -s -- --with-nixgl
-
 # Update to the latest version anytime (keeps your LINE login & chats)
 curl -fsSL https://raw.githubusercontent.com/Premkub06/line-desktop-nix/main/install.sh | bash -s -- --update
 
@@ -58,9 +61,6 @@ nix run github:Premkub06/line-desktop-nix
 ### Install for your user & update anytime
 ```bash
 nix profile install github:Premkub06/line-desktop-nix#line-desktop
-
-# Proprietary NVIDIA GPU (if needed):
-# nix profile install github:numtide/nix-gl-host
 
 # Add Start Menu icon (.desktop)
 line-desktop --install-desktop
@@ -123,12 +123,14 @@ line-desktop --winecfg           # Open winecfg inside the isolated LINE prefix
 - **Voice/Video Calls**: Check that PipeWire/PulseAudio sees your mic & speaker (`line-desktop --winecfg` → Audio tab). If clicking Call stops responding after LINE has been open for hours, run `pkill -f LineCall.exe` and click Call again.
 - **Reclaim build-time disk space**: Run `curl -fsSL https://raw.githubusercontent.com/Premkub06/line-desktop-nix/main/install.sh | bash -s -- --clean` (or `nix-collect-garbage -d`) to free build-only tools (`MinGW`, `Python/fontTools`) and old versions while keeping `line-desktop` working.
 - **Fallback to Wine's built-in file picker**: `LINE_NATIVE_FILE_DIALOG=0 line-desktop`
+- **Opt into host NVIDIA OpenGL wrapper (`nixglhost`)**: `LINE_DESKTOP_GL_WRAPPER=nixglhost line-desktop`
 - **Custom prefix path**: `LINE_DESKTOP_PREFIX=/path/to/prefix line-desktop`
 - **Wine debug logs**: `WINEDEBUG=err+all line-desktop` (setup log: `~/.local/share/line-desktop-nix/setup.log`)
 
 ## Credits & License
 
 - MIT License — see [LICENSE](./LICENSE).
-- `shim/dwrite-colorfix.c`, `shim/image-mapping.c`, `shim/twemoji-outline-patch.py`, and `shim/line-shadow-fix.c` are adapted from [Namnarak/line-linux-helper](https://github.com/Namnarak/line-linux-helper) (MIT License).
-- **Twemoji Mozilla** color emoji: emoji art by Twitter (CC-BY 4.0), COLR font by Mozilla (Apache-2.0).
+- `shim/dwrite-colorfix.c`, `shim/image-mapping.c`, `shim/twemoji-outline-patch.py`, `shim/emoji-merge-patch.py`, `shim/font-fallback-patch.py`, and `shim/line-shadow-fix.c` are adapted from [Namnarak/line-linux-helper](https://github.com/Namnarak/line-linux-helper) (MIT License).
+- **Twemoji Mozilla** color emoji: emoji art by Twitter (CC-BY 4.0), COLR font by Mozilla (Apache-2.0); newer emoji outlines from **Noto Emoji** (SIL OFL 1.1).
+- **LINE Symbols Fallback**: built at package time from **DejaVu Sans** (Bitstream Vera/Arev) and **Noto** script fonts (SIL OFL 1.1).
 - **LINE Seed Sans TH**: official LINE typeface (SIL Open Font License 1.1).
