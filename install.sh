@@ -42,7 +42,7 @@ Usage:
 
 Options:
   --update        Install or upgrade line-desktop to the latest version (default)
-  --with-nixgl    Also install nixGL (Intel/AMD/NVIDIA) on non-NixOS Linux
+  --with-nixgl    Optionally install nix-gl-host (bundled Mesa is already used by default)
   --local         Install from this local git clone instead of GitHub
   --clean         Clean build-time tools (MinGW/Python/fontTools) & old profile versions
   --no-gc         Skip automatic Nix store garbage collection after install/uninstall
@@ -239,8 +239,11 @@ install_nixgl_if_requested() {
     info "NVIDIA GPU detected — installing nix-gl-host (nixglhost) for host NVIDIA OpenGL..."
     if nix_cmd profile list 2>/dev/null | grep -q 'nix-gl-host'; then
       nix_cmd profile upgrade nix-gl-host 2>/dev/null || nix_cmd profile upgrade '.*nix-gl-host.*' 2>/dev/null || true
+      info "To launch with nixglhost instead of bundled Mesa: LINE_DESKTOP_GL_WRAPPER=nixglhost line-desktop"
     else
-      if ! nix_profile_add "github:numtide/nix-gl-host"; then
+      if nix_profile_add "github:numtide/nix-gl-host"; then
+        info "To launch with nixglhost instead of bundled Mesa: LINE_DESKTOP_GL_WRAPPER=nixglhost line-desktop"
+      else
         warn "Could not install nix-gl-host; continuing with built-in Mesa OpenGL fallback."
       fi
     fi
@@ -372,19 +375,6 @@ do_install() {
   ok "LINE Desktop is ready!"
   echo "  • Launch from your Start Menu (search 'LINE') or run: line-desktop"
   echo "  • Update anytime by re-running this script or: nix profile upgrade line-desktop"
-  if [ ! -e /etc/NIXOS ] && [ "$WITH_NIXGL" -eq 0 ] \
-    && { [ -e /dev/nvidiactl ] || command -v nvidia-smi >/dev/null 2>&1; }; then
-    local has_nixgl=0
-    for c in nixGL nixGLNvidia nixglhost; do
-      if command -v "$c" >/dev/null 2>&1; then
-        has_nixgl=1
-        break
-      fi
-    done
-    if [ "$has_nixgl" -eq 0 ]; then
-      echo "  • Tip (NVIDIA on non-NixOS): re-run with --with-nixgl so Wine uses your proprietary NVIDIA driver."
-    fi
-  fi
   if ! command -v line-desktop >/dev/null 2>&1; then
     echo "  • Note: open a new terminal so ~/.nix-profile/bin is in your PATH."
   fi

@@ -238,25 +238,21 @@ if [ -d "$HOME/.nix-profile/bin" ] && [[ ":$PATH:" != *":$HOME/.nix-profile/bin:
   export PATH="$HOME/.nix-profile/bin:$PATH"
 fi
 
-# Auto-detect nixGL on non-NixOS Linux distributions (Ubuntu, Arch, Fedora, Mint, etc.).
-# If no nixGL wrapper is installed and /run/opengl-driver is absent, fall back automatically
-# to nixpkgs' bundled Mesa + libglvnd so Intel, AMD, Nouveau, VM, and software OpenGL/D3D11
-# work out of the box (including LineCall.exe video calls) without needing a separate nixGL install.
+# On non-NixOS Linux, use bundled Mesa + libglvnd by default (hardware GL on Intel/AMD/hybrid
+# laptops and llvmpipe fallback on NVIDIA-only/VM). Set LINE_DESKTOP_GL_WRAPPER to opt into nixGL.
 GL_WRAPPER=()
 GL_ENV=()
 if [ ! -e /etc/NIXOS ] && [ ! -d /run/opengl-driver/lib/dri ] && [ "$USE_NIXGL" -eq 1 ]; then
   if [ -n "${LINE_DESKTOP_GL_WRAPPER:-}" ] && command -v "$LINE_DESKTOP_GL_WRAPPER" >/dev/null 2>&1; then
-    GL_WRAPPER=("$LINE_DESKTOP_GL_WRAPPER")
+    case "$LINE_DESKTOP_GL_WRAPPER" in
+      nixglhost|*/nixglhost)
+        GL_WRAPPER=("$LINE_DESKTOP_GL_WRAPPER" "--")
+        ;;
+      *)
+        GL_WRAPPER=("$LINE_DESKTOP_GL_WRAPPER")
+        ;;
+    esac
   else
-    for candidate in nixglhost nixGL nixGLNvidia nixGLMesa nixGLIntel; do
-      if command -v "$candidate" >/dev/null 2>&1; then
-        GL_WRAPPER=("$candidate")
-        break
-      fi
-    done
-  fi
-
-  if [ "${#GL_WRAPPER[@]}" -eq 0 ]; then
     vk_icds=""
     for icd in "@mesa@/share/vulkan/icd.d"/*.json; do
       [ -f "$icd" ] && vk_icds="${vk_icds:+$vk_icds:}$icd"
