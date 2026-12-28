@@ -23,6 +23,8 @@
   osslsigncode,
   zenity,
   kdePackages,
+  xdg-utils,
+  dbus,
   mesa,
   libglvnd,
   tlwg,
@@ -46,6 +48,28 @@ let
       ${./shim/image-mapping.c}
   '';
 
+  # Cross-compiled 64-bit explorer.exe shim:
+  # Forwards Wine's internal /desktop & /factory calls to explorer_real.exe, while routing
+  # LINE's "Open folder" (`explorer /select, C:\...`) to the host Linux File Manager.
+  explorerShim = runCommand "line-desktop-explorer-shim" { nativeBuildInputs = [ mingwCc ]; } ''
+    mkdir -p "$out"
+    x86_64-w64-mingw32-gcc -mwindows -municode -s -O2 \
+      -o "$out/explorer.exe" \
+      ${./shim/explorer-xdg.c} \
+      -lshell32
+  '';
+
+  # Cross-compiled 64-bit COM InprocServer32 File Dialog DLL (line_filedlg.dll):
+  # Implements CLSID_FileOpenDialog & CLSID_FileSaveDialog so Attach File and Save As
+  # open the host Linux desktop's native file picker (kdialog / zenity).
+  fileDialogShim = runCommand "line-desktop-file-dialog-shim" { nativeBuildInputs = [ mingwCc ]; } ''
+    mkdir -p "$out"
+    x86_64-w64-mingw32-gcc -shared -s -O2 -Wall -Wextra \
+      -o "$out/line_filedlg.dll" \
+      ${./shim/file-dialog.c} \
+      -lole32 -lshell32 -luuid
+  '';
+
   # Lightweight X11/XWayland XCB helper:
   # 1. Hides LINE's floating borderless shadow windows so they don't ghost over other apps.
   # 2. Sets _KDE_NET_WM_DESKTOP_FILE="line-desktop" so KDE Plasma Taskbar shows the icon.
@@ -64,6 +88,313 @@ let
           $(pkg-config --cflags --libs xcb) \
           -o "$out/bin/line-shadow-fix"
       '';
+
+  # Host Linux default-application opener invoked by Wine ShellExecute / explorer.exe shim.
+  # Converts Windows paths via winepath, strips Wine/Nix GL env overrides so host KDE/GNOME
+  # apps (Dolphin, Nautilus, Okular, LibreOffice, etc.) launch cleanly on the native session.
+  lineXdgOpen = writeShellApplication {
+    name = "line-xdg-open";
+    runtimeInputs = [
+      coreutils
+      wineWow64Packages.stagingFull
+    ];
+    text = ''
+      set -euo pipefail
+
+      if [ "$#" -lt 1 ]; then
+        exit 0
+      fi
+
+      SELECT_MODE=0
+      TARGET="$1"
+      case "$TARGET" in
+        /select,|/SELECT,|/select|/SELECT)
+          SELECT_MODE=1
+          TARGET="''${2:-}"
+          ;;
+        /select,*|/SELECT,*)
+          SELECT_MODE=1
+          TARGET="''${TARGET#*,}"
+          ;;
+      esac
+
+      # Strip surrounding double quotes and leading whitespace if Wine passed them literally
+      TARGET="''${TARGET#"''${TARGET%%[![:space:]]*}"}"
+      TARGET="''${TARGET#\"}"
+      TARGET="''${TARGET%\"}"
+      [ -n "$TARGET" ] || exit 0
+
+      # Find host xdg-open and dbus-send first so the host DE's MIME/session integration is used
+      find_host_bin() {
+        local bin="$1" fallback="$2"
+        for p in "/usr/bin/$bin" "/run/current-system/sw/bin/$bin" "/usr/local/bin/$bin"; do
+          if [ -x "$p" ]; then
+            printf '%s' "$p"
+            return 0
+          fi
+        done
+        printf '%s' "$fallback"
+      }
+
+      XDG_OPEN_BIN="$(find_host_bin xdg-open "${xdg-utils}/bin/xdg-open")"
+      DBUS_SEND_BIN="$(find_host_bin dbus-send "${dbus}/bin/dbus-send")"
+
+      # Percent-encode a local path into a valid file:// URI for org.freedesktop.FileManager1
+      file_uri() {
+        local LC_ALL=C str="$1" out="" i ch
+        for (( i = 0; i < ''${#str}; i++ )); do
+          ch="''${str:i:1}"
+          case "$ch" in
+            [a-zA-Z0-9.~_/-]) out+="$ch" ;;
+            *) printf -v ch '%%%02X' "'$ch"; out+="$ch" ;;
+          esac
+        done
+        printf 'file://%s' "$out"
+      }
+
+      # Resolve Windows path -> real Linux path while WINEPREFIX is still set
+      OPEN_TARGET=""
+      case "$TARGET" in
+        http://*|https://*|mailto:*|file://*)
+          OPEN_TARGET="$TARGET"
+          ;;
+        *)
+          UNIX_PATH="$(winepath -u "$TARGET" 2>/dev/null || printf '%s' "$TARGET")"
+          if [ -e "$UNIX_PATH" ]; then
+            OPEN_TARGET="$(realpath -e "$UNIX_PATH" 2>/dev/null || printf '%s' "$UNIX_PATH")"
+          else
+            OPEN_TARGET="$UNIX_PATH"
+          fi
+          ;;
+      esac
+
+      # Build a clean host environment (all -u flags MUST precede VAR=VAL assignments for GNU env)
+      CLEAN_ENV=(
+        -u FONTCONFIG_FILE
+        -u WINEPREFIX
+        -u WINEARCH
+        -u WINEDEBUG
+        -u WINE_D3D_CONFIG
+        -u WINEDLLOVERRIDES
+        -u LIBGL_DRIVERS_PATH
+        -u GBM_BACKENDS_PATH
+        -u LIBVA_DRIVERS_PATH
+        -u __EGL_VENDOR_LIBRARY_FILENAMES
+        -u VK_DRIVER_FILES
+        -u VK_ICD_FILENAMES
+      )
+      if [ -z "''${LINE_HOST_LD_LIBRARY_PATH:-}" ]; then
+        CLEAN_ENV+=(-u LD_LIBRARY_PATH)
+      fi
+      if [ -n "''${LINE_HOST_WAYLAND_DISPLAY:-}" ]; then
+        CLEAN_ENV+=("WAYLAND_DISPLAY=$LINE_HOST_WAYLAND_DISPLAY")
+      fi
+      if [ -n "''${LINE_HOST_XDG_SESSION_TYPE:-}" ]; then
+        CLEAN_ENV+=("XDG_SESSION_TYPE=$LINE_HOST_XDG_SESSION_TYPE")
+      fi
+      if [ -n "''${LINE_HOST_LD_LIBRARY_PATH:-}" ]; then
+        CLEAN_ENV+=("LD_LIBRARY_PATH=$LINE_HOST_LD_LIBRARY_PATH")
+      fi
+
+      if [ "$SELECT_MODE" -eq 1 ] && [ -e "$OPEN_TARGET" ]; then
+        URI="$(file_uri "$OPEN_TARGET")"
+        if env "''${CLEAN_ENV[@]}" "$DBUS_SEND_BIN" --session \
+          --dest=org.freedesktop.FileManager1 --type=method_call \
+          /org/freedesktop/FileManager1 org.freedesktop.FileManager1.ShowItems \
+          "array:string:$URI" "string:" >/dev/null 2>&1; then
+          exit 0
+        fi
+        OPEN_TARGET="$(dirname "$OPEN_TARGET")"
+      fi
+
+      nohup env "''${CLEAN_ENV[@]}" "$XDG_OPEN_BIN" "$OPEN_TARGET" >/dev/null 2>&1 &
+    '';
+  };
+
+  # Host Linux native file picker invoked by line_filedlg.dll (IFileOpenDialog / IFileSaveDialog).
+  # Uses host kdialog on KDE Plasma (real Dolphin file dialog) and host zenity on GNOME/others,
+  # converting chosen Linux path(s) back to Windows Z:\... paths via winepath -w.
+  lineFileDialog = writeShellApplication {
+    name = "line-file-dialog";
+    runtimeInputs = [
+      coreutils
+      wineWow64Packages.stagingFull
+    ];
+    text = ''
+      set -euo pipefail
+
+      MODE="''${1:-open}"
+      OUT_WIN="''${2:-}"
+      TITLE="''${3:-}"
+      WIN_FOLDER="''${4:-}"
+      DEFAULT_NAME="''${5:-}"
+      DEFAULT_EXT="''${6:-}"
+      RAW_FILTERS="''${7:-}"
+
+      [ -n "$OUT_WIN" ] || exit 1
+      OUT_UNIX="$(winepath -u "$OUT_WIN" 2>/dev/null | tr -d '\r' || printf '%s' "$OUT_WIN")"
+      DONE_UNIX="''${OUT_UNIX}.done"
+      RUNNING_UNIX="''${OUT_UNIX}.running"
+      : > "$OUT_UNIX"
+      : > "$RUNNING_UNIX"
+      trap 'rm -f "$RUNNING_UNIX" "''${OUT_UNIX}.tmp"; : > "$DONE_UNIX"' EXIT INT TERM HUP
+
+      # Resolve initial Linux directory
+      START_DIR="$HOME"
+      if [ -n "$WIN_FOLDER" ]; then
+        cand="$(winepath -u "$WIN_FOLDER" 2>/dev/null | tr -d '\r' || true)"
+        if [ -n "$cand" ] && [ -d "$cand" ]; then
+          START_DIR="$(realpath -e "$cand" 2>/dev/null || printf '%s' "$cand")"
+        fi
+      elif [ -d "$HOME/Downloads" ]; then
+        START_DIR="$HOME/Downloads"
+      fi
+
+      if [ -z "$TITLE" ]; then
+        case "$MODE" in
+          save) TITLE="Save File" ;;
+          folder) TITLE="Select Folder" ;;
+          *) TITLE="Open File" ;;
+        esac
+      fi
+
+      find_host_bin() {
+        local bin="$1" fallback="$2"
+        for p in "/usr/bin/$bin" "/run/current-system/sw/bin/$bin" "/usr/local/bin/$bin"; do
+          if [ -x "$p" ]; then
+            printf '%s' "$p"
+            return 0
+          fi
+        done
+        if [ -x "$fallback" ]; then
+          printf '%s' "$fallback"
+          return 0
+        fi
+        return 1
+      }
+
+      # Clean host environment so KDE/GNOME dialogs run natively on Wayland/host theme
+      CLEAN_ENV=(
+        -u FONTCONFIG_FILE
+        -u WINEPREFIX
+        -u WINEARCH
+        -u WINEDEBUG
+        -u WINE_D3D_CONFIG
+        -u WINEDLLOVERRIDES
+        -u LIBGL_DRIVERS_PATH
+        -u GBM_BACKENDS_PATH
+        -u LIBVA_DRIVERS_PATH
+        -u __EGL_VENDOR_LIBRARY_FILENAMES
+        -u VK_DRIVER_FILES
+        -u VK_ICD_FILENAMES
+      )
+      if [ -z "''${LINE_HOST_LD_LIBRARY_PATH:-}" ]; then
+        CLEAN_ENV+=(-u LD_LIBRARY_PATH)
+      fi
+      if [ -n "''${LINE_HOST_WAYLAND_DISPLAY:-}" ]; then
+        CLEAN_ENV+=("WAYLAND_DISPLAY=$LINE_HOST_WAYLAND_DISPLAY")
+      fi
+      if [ -n "''${LINE_HOST_XDG_SESSION_TYPE:-}" ]; then
+        CLEAN_ENV+=("XDG_SESSION_TYPE=$LINE_HOST_XDG_SESSION_TYPE")
+      fi
+      if [ -n "''${LINE_HOST_LD_LIBRARY_PATH:-}" ]; then
+        CLEAN_ENV+=("LD_LIBRARY_PATH=$LINE_HOST_LD_LIBRARY_PATH")
+      fi
+
+      # Build kdialog and zenity filter specs from newline-delimited "Name|*.jpg;*.png"
+      KDIALOG_FILTER=""
+      ZENITY_FILTERS=()
+      if [ -n "$RAW_FILTERS" ]; then
+        while IFS='|' read -r fname fspec; do
+          [ -n "$fspec" ] || continue
+          fname="''${fname:-Files}"
+          # Strip trailing "(...)" from Windows filter name to avoid double parens
+          clean_name="''${fname%% (*}"
+          globs="''${fspec//;/ }"
+          globs="''${globs//\*.\*/\*}"
+          if [ -n "$KDIALOG_FILTER" ]; then
+            KDIALOG_FILTER+=";;"
+          fi
+          KDIALOG_FILTER+="''${clean_name} (''${globs})"
+          ZENITY_FILTERS+=("--file-filter=''${clean_name} | ''${globs}")
+        done <<< "$RAW_FILTERS"
+      fi
+
+      SAVE_TARGET="$START_DIR"
+      if [ -n "$DEFAULT_NAME" ]; then
+        SAVE_TARGET="''${START_DIR%/}/''${DEFAULT_NAME}"
+      fi
+
+      USE_KDIALOG=0
+      case "''${XDG_CURRENT_DESKTOP:-}" in
+        *KDE*|*kde*|*Plasma*|*plasma*) USE_KDIALOG=1 ;;
+      esac
+
+      SELECTED=""
+      if [ "$USE_KDIALOG" -eq 1 ] && KDIALOG_BIN="$(find_host_bin kdialog "${kdePackages.kdialog}/bin/kdialog")"; then
+        case "$MODE" in
+          open)
+            if [ -n "$KDIALOG_FILTER" ]; then
+              SELECTED="$(env "''${CLEAN_ENV[@]}" "$KDIALOG_BIN" --title "$TITLE" --getopenfilename "$START_DIR" "$KDIALOG_FILTER" 2>/dev/null || true)"
+            else
+              SELECTED="$(env "''${CLEAN_ENV[@]}" "$KDIALOG_BIN" --title "$TITLE" --getopenfilename "$START_DIR" 2>/dev/null || true)"
+            fi
+            ;;
+          open-multi)
+            if [ -n "$KDIALOG_FILTER" ]; then
+              SELECTED="$(env "''${CLEAN_ENV[@]}" "$KDIALOG_BIN" --title "$TITLE" --multiple --separate-output --getopenfilename "$START_DIR" "$KDIALOG_FILTER" 2>/dev/null || true)"
+            else
+              SELECTED="$(env "''${CLEAN_ENV[@]}" "$KDIALOG_BIN" --title "$TITLE" --multiple --separate-output --getopenfilename "$START_DIR" 2>/dev/null || true)"
+            fi
+            ;;
+          folder)
+            SELECTED="$(env "''${CLEAN_ENV[@]}" "$KDIALOG_BIN" --title "$TITLE" --getexistingdirectory "$START_DIR" 2>/dev/null || true)"
+            ;;
+          save)
+            if [ -n "$KDIALOG_FILTER" ]; then
+              SELECTED="$(env "''${CLEAN_ENV[@]}" "$KDIALOG_BIN" --title "$TITLE" --getsavefilename "$SAVE_TARGET" "$KDIALOG_FILTER" 2>/dev/null || true)"
+            else
+              SELECTED="$(env "''${CLEAN_ENV[@]}" "$KDIALOG_BIN" --title "$TITLE" --getsavefilename "$SAVE_TARGET" 2>/dev/null || true)"
+            fi
+            ;;
+        esac
+      elif ZENITY_BIN="$(find_host_bin zenity "${zenity}/bin/zenity")"; then
+        case "$MODE" in
+          open)
+            SELECTED="$(env "''${CLEAN_ENV[@]}" "$ZENITY_BIN" --file-selection --title="$TITLE" --filename="''${START_DIR%/}/" "''${ZENITY_FILTERS[@]}" 2>/dev/null || true)"
+            ;;
+          open-multi)
+            SELECTED="$(env "''${CLEAN_ENV[@]}" "$ZENITY_BIN" --file-selection --multiple --separator=$'\n' --title="$TITLE" --filename="''${START_DIR%/}/" "''${ZENITY_FILTERS[@]}" 2>/dev/null || true)"
+            ;;
+          folder)
+            SELECTED="$(env "''${CLEAN_ENV[@]}" "$ZENITY_BIN" --file-selection --directory --title="$TITLE" --filename="''${START_DIR%/}/" 2>/dev/null || true)"
+            ;;
+          save)
+            SELECTED="$(env "''${CLEAN_ENV[@]}" "$ZENITY_BIN" --file-selection --save --confirm-overwrite --title="$TITLE" --filename="$SAVE_TARGET" "''${ZENITY_FILTERS[@]}" 2>/dev/null || true)"
+            ;;
+        esac
+      fi
+
+      [ -n "$SELECTED" ] || exit 0
+
+      TMP_OUT="''${OUT_UNIX}.tmp"
+      : > "$TMP_OUT"
+      while IFS= read -r unix_path; do
+        [ -n "$unix_path" ] || continue
+        if [ "$MODE" = "save" ] && [ -n "$DEFAULT_EXT" ]; then
+          base="$(basename "$unix_path")"
+          if [[ "$base" != *.* ]]; then
+            unix_path="''${unix_path}.''${DEFAULT_EXT#.}"
+          fi
+        fi
+        win_path="$(winepath -w "$unix_path" 2>/dev/null | tr -d '\r' || true)"
+        if [ -n "$win_path" ]; then
+          printf '%s\n' "$win_path" >> "$TMP_OUT"
+        fi
+      done <<< "$SELECTED"
+      mv -f "$TMP_OUT" "$OUT_UNIX"
+    '';
+  };
 
   # Twemoji Mozilla COLRv0 color emoji (CC-BY 4.0 art / Apache-2.0 font), patched at build time
   # so every base glyph has a composite outline with valid bounds for LINE's Qt6 DirectWrite path.
@@ -183,9 +514,14 @@ let
       UI_FONT_FILE="$PREFIX/.line-desktop-ui-font"
       WINE_DWRITE_REAL="${wineWow64Packages.stagingFull}/lib/wine/x86_64-windows/dwrite.dll"
       DWRITE_SHIM="${dwriteShim}/dwrite.dll"
+      WINE_EXPLORER_REAL="${wineWow64Packages.stagingFull}/lib/wine/x86_64-windows/explorer.exe"
+      EXPLORER_SHIM="${explorerShim}/explorer.exe"
+      FILE_DIALOG_SHIM="${fileDialogShim}/line_filedlg.dll"
+      export LINE_XDG_OPEN_BIN="${lineXdgOpen}/bin/line-xdg-open"
+      export LINE_FILE_DIALOG_BIN="${lineFileDialog}/bin/line-file-dialog"
       TWEMOJI_FONT="${twemojiOutlined}/Twemoji.Mozilla.ttf"
       LINE_SEED_DIR="${lineSeedSansTh}/share/fonts/truetype"
-      WINE_VERSION_ID="${wineWow64Packages.stagingFull}:${dwriteShim}"
+      WINE_VERSION_ID="${wineWow64Packages.stagingFull}:${dwriteShim}:${explorerShim}:${fileDialogShim}"
       LINE_INSTALLER_URL="https://desktop.line-scdn.net/win/new/LineInst.exe"
       THAI_FONT_DIRS=(
         "${tlwg}/share/fonts"
@@ -332,6 +668,11 @@ let
           [[ "$ans" =~ ^[Yy]$ ]]
         fi
       }
+
+      # Preserve host desktop environment so line-xdg-open can launch native Linux apps cleanly
+      export LINE_HOST_WAYLAND_DISPLAY="''${WAYLAND_DISPLAY:-}"
+      export LINE_HOST_XDG_SESSION_TYPE="''${XDG_SESSION_TYPE:-}"
+      export LINE_HOST_LD_LIBRARY_PATH="''${LD_LIBRARY_PATH:-}"
 
       # Configure Wine + Thai IME + isolated Fontconfig (no Noto Color Emoji) + WineD3D/OpenGL
       export WINEPREFIX="$PREFIX"
@@ -540,8 +881,10 @@ let
       "renderer"="gl"
 
       ; Prevent Wine from dropping duplicate broken LINE.lnk / wine/Programs/LINE.desktop shortcuts
+      ; and load our native explorer.exe shim so "Open folder" uses the host Linux file manager
       [HKEY_CURRENT_USER\Software\Wine\DllOverrides]
       "winemenubuilder.exe"=""
+      "explorer.exe"="native,builtin"
 
       ; Load our dwrite.dll shim (fixes Wine bug #61040 for LineCall/LineMediaPlayer + Qt6 color emoji)
       [HKEY_CURRENT_USER\Software\Wine\AppDefaults\LINE.exe\DllOverrides]
@@ -560,6 +903,38 @@ let
       [HKEY_CURRENT_USER\Software\Wine\AppDefaults\LineCall.exe\DllOverrides]
       "dwrite"="native,builtin"
       "dcomp"=""
+
+      ; Open folders and files using the host Linux desktop environment's default apps (xdg-open / FileManager1)
+      [-HKEY_CLASSES_ROOT\Folder\shell\open\ddeexec]
+      [HKEY_CLASSES_ROOT\Folder\shell\open\command]
+      @="C:\\\\windows\\\\system32\\\\start.exe /unix ${lineXdgOpen}/bin/line-xdg-open \\"%1\\""
+
+      [-HKEY_CLASSES_ROOT\Directory\shell\open\ddeexec]
+      [HKEY_CLASSES_ROOT\Directory\shell\open\command]
+      @="C:\\\\windows\\\\system32\\\\start.exe /unix ${lineXdgOpen}/bin/line-xdg-open \\"%1\\""
+
+      [HKEY_CLASSES_ROOT\Unknown\shell\openas\command]
+      @="C:\\\\windows\\\\system32\\\\start.exe /unix ${lineXdgOpen}/bin/line-xdg-open \\"%1\\""
+
+      [HKEY_CLASSES_ROOT\*\shell\open\command]
+      @="C:\\\\windows\\\\system32\\\\start.exe /unix ${lineXdgOpen}/bin/line-xdg-open \\"%1\\""
+
+      ; Route File Open / Save As COM dialogs to our native Linux file picker (kdialog / zenity)
+      [HKEY_LOCAL_MACHINE\Software\Classes\CLSID\{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}\InprocServer32]
+      @="C:\\\\windows\\\\system32\\\\line_filedlg.dll"
+      "ThreadingModel"="Apartment"
+
+      [HKEY_LOCAL_MACHINE\Software\Classes\CLSID\{C0B4E2F3-BA21-4773-8DBA-335EC946EB8B}\InprocServer32]
+      @="C:\\\\windows\\\\system32\\\\line_filedlg.dll"
+      "ThreadingModel"="Apartment"
+
+      [HKEY_CURRENT_USER\Software\Classes\CLSID\{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}\InprocServer32]
+      @="C:\\\\windows\\\\system32\\\\line_filedlg.dll"
+      "ThreadingModel"="Apartment"
+
+      [HKEY_CURRENT_USER\Software\Classes\CLSID\{C0B4E2F3-BA21-4773-8DBA-335EC946EB8B}\InprocServer32]
+      @="C:\\\\windows\\\\system32\\\\line_filedlg.dll"
+      "ThreadingModel"="Apartment"
       REG
         run_wine wine regedit /S "$reg_file" >>"$LOG_FILE" 2>&1 || true
       }
@@ -594,10 +969,13 @@ let
         echo "$found"
       }
 
-      # Install our 64-bit dwrite.dll shim alongside Wine's real dwrite_real.dll so LINE 26.7+
-      # accepts named-pipe connections from LineCall.exe (voice/video calls) & LineMediaPlayer.exe.
+      # Install our 64-bit shims into the Wine prefix:
+      # - dwrite.dll (Wine bug #61040 for LineCall/LineMediaPlayer + Qt6 color emoji)
+      # - explorer.exe (routes "Open folder" to host Linux File Manager while keeping /desktop)
+      # - line_filedlg.dll (COM InprocServer32 native Linux File Open / Save As picker)
       install_dwrite_shim() {
-        local sys32="$PREFIX/drive_c/windows/system32"
+        local win_dir="$PREFIX/drive_c/windows"
+        local sys32="$win_dir/system32"
         if [ ! -d "$sys32" ]; then
           return 0
         fi
@@ -605,6 +983,16 @@ let
           echo "[line-desktop] Installing dwrite.dll plugin/call shim (Wine bug #61040 fix)..." | tee -a "$LOG_FILE"
           install -m 0644 "$WINE_DWRITE_REAL" "$sys32/dwrite_real.dll"
           install -m 0644 "$DWRITE_SHIM" "$sys32/dwrite.dll"
+        fi
+        if [ -f "$WINE_EXPLORER_REAL" ] && [ -f "$EXPLORER_SHIM" ]; then
+          echo "[line-desktop] Installing explorer.exe host File Manager shim..." | tee -a "$LOG_FILE"
+          install -m 0755 "$WINE_EXPLORER_REAL" "$sys32/explorer_real.exe"
+          install -m 0755 "$EXPLORER_SHIM" "$sys32/explorer.exe"
+          install -m 0755 "$EXPLORER_SHIM" "$win_dir/explorer.exe"
+        fi
+        if [ -f "$FILE_DIALOG_SHIM" ]; then
+          echo "[line-desktop] Installing line_filedlg.dll native Linux File Picker shim..." | tee -a "$LOG_FILE"
+          install -m 0644 "$FILE_DIALOG_SHIM" "$sys32/line_filedlg.dll"
         fi
       }
 

@@ -11,6 +11,7 @@ Standalone Nix Flake for running the official Windows **LINE Desktop** client on
 - **`Qt6Core.dll` chat-click crash fix + Color Emoji**: Uses an isolated `FONTCONFIG_FILE` so Wine 11.x never scans `NotoColorEmoji.ttf`, and builds a patched **Twemoji Mozilla** (COLRv0) font with valid base-glyph outlines (`shim/twemoji-outline-patch.py`) mapped to `Segoe UI Emoji` so color emoji render crisply in chats.
 - **Voice/Video Calls (`LineCall.exe`) & Photo/Video Viewer (`LineMediaPlayer.exe`)**: Cross-compiles a 64-bit `dwrite.dll` shim (`ProcessImageFileMapping` hook for Wine bug #61040 + Qt6 color-glyph fix) and sets per-app DLL overrides (`dcomp=""`, `msvcp140*`, `vcruntime140*`).
 - **LINE Seed Sans TH & `fcitx5` IME**: Bundles LINE's official **LINE Seed Sans TH** font (switchable via `--ui-font noto`) with RGB subpixel smoothing (gamma 1400) and Thai IME support over XWayland (`XDG_SESSION_TYPE=x11`, `WINE_D3D_CONFIG=renderer=gl`).
+- **Native Linux File Picker & Host File Manager**: Replaces Wine's built-in file dialogs and Wine Explorer with your Linux desktop's native tools — **Attach File / Save As** open your DE's native dialog (`kdialog` on KDE Plasma, `zenity` on GNOME/XFCE/others) via a custom COM `IFileOpenDialog`/`IFileSaveDialog` DLL (`shim/file-dialog.c`), and **Open File / Open Folder** launches your host default app / file manager (`Dolphin`, `Nautilus`, `Thunar`, etc. with file highlighting via `org.freedesktop.FileManager1` / `xdg-open` and `shim/explorer-xdg.c`).
 - **XWayland Shadow & KDE Taskbar Icon Fix**: Automatically runs a lightweight XCB helper (`shim/line-shadow-fix.c`) scoped to LINE's lifetime to hide LINE's floating ghost shadow windows when switching apps and bind `_KDE_NET_WM_DESKTOP_FILE` so KDE Plasma Taskbar always displays the LINE icon.
 - **Hardware GPU Ready**: Bundles Mesa + `libglvnd` auto-fallback so **Intel, AMD, Nouveau, and VM GPUs get full hardware OpenGL/D3D11/Vulkan (including Video Calls) out of the box**; also auto-detects `nixglhost` (`github:numtide/nix-gl-host`) for proprietary NVIDIA GPUs.
 
@@ -121,6 +122,7 @@ line-desktop --winecfg           # Open winecfg inside the isolated LINE prefix
 
 - **Voice/Video Calls**: Check that PipeWire/PulseAudio sees your mic & speaker (`line-desktop --winecfg` → Audio tab). If clicking Call stops responding after LINE has been open for hours, run `pkill -f LineCall.exe` and click Call again.
 - **Reclaim build-time disk space**: Run `curl -fsSL https://raw.githubusercontent.com/Premkub06/line-desktop-nix/main/install.sh | bash -s -- --clean` (or `nix-collect-garbage -d`) to free build-only tools (`MinGW`, `Python/fontTools`) and old versions while keeping `line-desktop` working.
+- **Fallback to Wine's built-in file picker**: `LINE_NATIVE_FILE_DIALOG=0 line-desktop`
 - **Custom prefix path**: `LINE_DESKTOP_PREFIX=/path/to/prefix line-desktop`
 - **Wine debug logs**: `WINEDEBUG=err+all line-desktop` (setup log: `~/.local/share/line-desktop-nix/setup.log`)
 
