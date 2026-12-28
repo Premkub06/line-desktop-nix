@@ -751,6 +751,33 @@ if [ -z "$LINE_EXE" ]; then
   exit 1
 fi
 
+is_line_running() {
+  local pid_dir cmd env_prefix
+  for pid_dir in /proc/[0-9]*; do
+    [ -r "$pid_dir/cmdline" ] && [ -r "$pid_dir/environ" ] || continue
+    cmd="$(tr '\0' ' ' < "$pid_dir/cmdline" 2>/dev/null || true)"
+    case "$cmd" in
+      *\\LINE.exe*|*/LINE.exe*)
+        env_prefix="$(tr '\0' '\n' < "$pid_dir/environ" 2>/dev/null | sed -n 's/^WINEPREFIX=//p' | head -n 1 || true)"
+        if [ "$env_prefix" = "$PREFIX" ]; then
+          return 0
+        fi
+        ;;
+    esac
+  done
+  return 1
+}
+
+# If LINE is already running in this prefix, invoke it directly to restore the window
+# without running prefix maintenance or blocking on wineserver -w.
+if is_line_running; then
+  if [ "$USE_WAYLAND" -eq 0 ]; then
+    exec env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 "${GL_ENV[@]}" "${GL_WRAPPER[@]}" wine "$LINE_EXE"
+  else
+    exec env DISPLAY="" "${GL_ENV[@]}" "${GL_WRAPPER[@]}" wine "$LINE_EXE"
+  fi
+fi
+
 # Ensure Thai font links stay current, wait for any wineboot -u triggered by Wine upgrades,
 # purge any cached NotoColorEmoji font registry entries, and verify system DLL signatures.
 apply_thai_fonts_and_registry
