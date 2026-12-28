@@ -238,7 +238,7 @@ install_nixgl_if_requested() {
     # NVIDIA driver versions including modern Open Kernel Module builds where nixGLNvidia fails).
     info "NVIDIA GPU detected — installing nix-gl-host (nixglhost) for host NVIDIA OpenGL..."
     if nix_cmd profile list 2>/dev/null | grep -q 'nix-gl-host'; then
-      nix_cmd profile upgrade '.*nix-gl-host.*' 2>/dev/null || true
+      nix_cmd profile upgrade nix-gl-host 2>/dev/null || nix_cmd profile upgrade '.*nix-gl-host.*' 2>/dev/null || true
     else
       if ! nix_profile_add "github:numtide/nix-gl-host"; then
         warn "Could not install nix-gl-host; continuing with built-in Mesa OpenGL fallback."
@@ -274,6 +274,13 @@ do_clean() {
   ok "Nix store cleanup complete (line-desktop remains installed and ready)."
 }
 
+nix_profile_remove_line_desktop() {
+  nix_cmd profile remove line-desktop >/dev/null 2>&1 || true
+  if nix_cmd profile list 2>/dev/null | grep -q 'line-desktop'; then
+    nix_cmd profile remove '.*line-desktop.*' >/dev/null 2>&1 || true
+  fi
+}
+
 do_uninstall() {
   load_nix_env
 
@@ -294,9 +301,10 @@ do_uninstall() {
     ensure_nix_daemon
     if nix_cmd profile list 2>/dev/null | grep -q 'line-desktop'; then
       info "Removing line-desktop from your Nix profile..."
-      nix_cmd profile remove '.*line-desktop.*' 2>/dev/null \
-        || nix_cmd profile remove line-desktop 2>/dev/null \
-        || warn "Could not automatically remove line-desktop from nix profile. Run 'nix profile list' to check."
+      nix_profile_remove_line_desktop
+      if nix_cmd profile list 2>/dev/null | grep -q 'line-desktop'; then
+        warn "Could not automatically remove line-desktop from nix profile. Run 'nix profile list' to check."
+      fi
     else
       info "line-desktop is not installed in your Nix profile."
     fi
@@ -329,11 +337,11 @@ do_install() {
 
   if nix_cmd profile list 2>/dev/null | grep -q 'line-desktop'; then
     if [ "$LOCAL_MODE" -eq 1 ] || [ "$FLAKE_REF" != "$DEFAULT_FLAKE_REF" ]; then
-      nix_cmd profile remove '.*line-desktop.*' 2>/dev/null || nix_cmd profile remove line-desktop 2>/dev/null || true
+      nix_profile_remove_line_desktop
       nix_profile_add "$target"
     else
       if ! nix_cmd profile upgrade line-desktop 2>/dev/null; then
-        nix_cmd profile remove '.*line-desktop.*' 2>/dev/null || nix_cmd profile remove line-desktop 2>/dev/null || true
+        nix_profile_remove_line_desktop
         nix_profile_add "$target"
       fi
     fi
