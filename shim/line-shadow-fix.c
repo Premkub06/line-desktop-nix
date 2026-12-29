@@ -153,7 +153,9 @@ static bool unnamed(xcb_window_t w)
 
 static bool line_class(xcb_window_t w)
 {
-    static const char *const classes[] = { "line.exe", "linelauncher.exe" };
+    static const char *const classes[] = {
+        "line.exe", "linelauncher.exe", "linecall.exe", "linemediaplayer.exe"
+    };
     xcb_get_property_reply_t *p = prop(w, XCB_ATOM_WM_CLASS);
     bool ok = false;
     if (p && p->format == 8) {
