@@ -454,6 +454,11 @@ Windows Registry Editor Version 5.00
 
 [HKEY_CURRENT_USER\Software\Wine\AppDefaults\LineCall.exe\DllOverrides]
 "dwrite"="native,builtin"
+"msvcp140"="native,builtin"
+"msvcp140_1"="native,builtin"
+"msvcp140_2"="native,builtin"
+"vcruntime140"="native,builtin"
+"vcruntime140_1"="native,builtin"
 "dcomp"=""
 
 ; Open folders and files using the host Linux desktop environment's default apps (xdg-open / FileManager1)
@@ -804,10 +809,15 @@ if is_line_running; then
   fi
 fi
 
-# Ensure Thai font links stay current, wait for any wineboot -u triggered by Wine upgrades,
-# purge any cached NotoColorEmoji font registry entries, and verify system DLL signatures.
+# Clear any orphaned background Wine processes (e.g. stale LineCall.exe / winedevice.exe)
+# left over from a previous session before updating registry and starting a fresh LINE instance.
+wineserver -k >>"$LOG_FILE" 2>&1 || true
+
+# Flush registry writes; if anything keeps wineserver alive past 3s, reset it.
 apply_thai_fonts_and_registry
-wineserver -w >>"$LOG_FILE" 2>&1 || true
+if ! timeout 3 wineserver -w >>"$LOG_FILE" 2>&1; then
+  wineserver -k >>"$LOG_FILE" 2>&1 || true
+fi
 for reg in "$PREFIX/system.reg" "$PREFIX/user.reg"; do
   if [ -f "$reg" ]; then
     sed -i '/NotoColorEmoji/Id' "$reg" 2>/dev/null || true
@@ -815,14 +825,53 @@ for reg in "$PREFIX/system.reg" "$PREFIX/user.reg"; do
 done
 ensure_dlls_signed
 
+is_line_session_active() {
+  local pid_dir cmd env_prefix
+  for pid_dir in /proc/[0-9]*; do
+    [ -r "$pid_dir/cmdline" ] && [ -r "$pid_dir/environ" ] || continue
+    cmd="$(tr '\0' ' ' < "$pid_dir/cmdline" 2>/dev/null || true)"
+    case "$cmd" in
+      *\\LINE.exe*|*/LINE.exe*|*\\LineLauncher.exe*|*/LineLauncher.exe*|*\\LineUpdater.exe*|*/LineUpdater.exe*|*\\LineInst.exe*|*/LineInst.exe*)
+        env_prefix="$(tr '\0' '\n' < "$pid_dir/environ" 2>/dev/null | sed -n 's/^WINEPREFIX=//p' | head -n 1 || true)"
+        if [ "$env_prefix" = "$PREFIX" ]; then
+          return 0
+        fi
+        ;;
+    esac
+  done
+  return 1
+}
+
+wait_for_line_exit_and_cleanup() {
+  # LineLauncher.exe exits quickly after spawning LINE.exe; wait briefly for LINE.exe to appear.
+  local waited=0
+  while [ "$waited" -lt 30 ]; do
+    if is_line_session_active; then
+      break
+    fi
+    sleep 0.5
+    waited=$((waited + 1))
+  done
+
+  while is_line_session_active; do
+    sleep 2
+  done
+
+  # LINE.exe has exited (e.g. via Quit). Flush Wine state briefly, then shut down lingering
+  # background processes (LineCall.exe / LineMediaPlayer.exe / winedevice.exe / wineserver).
+  if ! timeout 2 wineserver -w 2>/dev/null; then
+    wineserver -k 2>/dev/null || true
+  fi
+}
+
 if [ "$USE_WAYLAND" -eq 0 ] && [ -n "${DISPLAY:-}" ]; then
   start_shadow_fix
   env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 "${GL_ENV[@]}" "${GL_WRAPPER[@]}" wine "$LINE_EXE" || true
-  if [ -n "$shadow_pid" ]; then
-    wineserver -w 2>/dev/null || true
-  fi
+  wait_for_line_exit_and_cleanup
 elif [ "$USE_WAYLAND" -eq 0 ]; then
-  exec env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 "${GL_ENV[@]}" "${GL_WRAPPER[@]}" wine "$LINE_EXE"
+  env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 "${GL_ENV[@]}" "${GL_WRAPPER[@]}" wine "$LINE_EXE" || true
+  wait_for_line_exit_and_cleanup
 else
-  exec env DISPLAY="" "${GL_ENV[@]}" "${GL_WRAPPER[@]}" wine "$LINE_EXE"
+  env DISPLAY="" "${GL_ENV[@]}" "${GL_WRAPPER[@]}" wine "$LINE_EXE" || true
+  wait_for_line_exit_and_cleanup
 fi
